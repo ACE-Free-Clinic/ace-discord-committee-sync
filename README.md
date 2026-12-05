@@ -2,6 +2,41 @@
 
 Syncs approved Discord roles into the ACE Portal `Members` sheet. GitHub Actions runs the cloud sync every 15 minutes; no Mac or paid hosting service is required.
 
+
+## Portal control center
+
+President/Dev users can open **Admin Tools → Discord Control Center**.
+
+- Remove selected or all committee roles, preview affected accounts, and exclude individuals. Portal committees update immediately for linked active records.
+- Make people without committee roles inactive, remove Active Member and other removable roles under the existing policy, then archive verified linked portal members with their data and hours preserved.
+- Bots, the operator, server owner, leadership/moderators, and alumni are protected during inactive cleanup. Unlinked accounts can be explicitly included for Discord-only changes.
+- Review per-person results in Recent activity. Runs stop on failure and can stop after the current person. After partial or uncertain results, refresh history and create a new preview before retrying.
+- Match accounts and Restore archived members open the existing portal tools.
+
+### Connection and deployment
+
+Discord blocks direct Bot API requests from Google Apps Script. The portal now starts **Discord portal controls** in this repository and exchanges requests/results through the private spreadsheet. The existing GitHub bot makes the Discord requests with its existing credentials. Starting a connection may take about a minute; no additional hosting account is needed.
+
+In Apps Script Script properties, use:
+
+| Property | Value |
+| --- | --- |
+| `ACE_DISCORD_COMMITTEE_GUILD_ID` or `DISCORD_GUILD_ID` | The existing Discord server ID |
+| `GITHUB_SYNC_TOKEN` | The existing GitHub token; it needs access to this bot repository with **Actions: Read and write** |
+| `DISCORD_GITHUB_REPOSITORY` (optional) | Defaults to `ACE-Free-Clinic/ace-discord-committee-sync` |
+
+The Discord bot token stays in the existing GitHub Actions secrets; the portal no longer requires a copy of it. Do not put credentials in source files, HTML, queue records, or logs. A fine-grained GitHub token can be limited to this one repository and Actions write access.
+
+Deploy `DiscordControl.js`, `DiscordTransport.js`, `Code.js`, and `index.html` together to Apps Script and update the existing web app deployment. Deploy `src/index.js`, `src/sync-coordination.js`, `src/control-transport.js`, and `.github/workflows/discord-control.yml` together to this repository. The new workflow reuses the existing Discord and Google secrets. The existing sync schedule is unchanged.
+
+The first control worker initializes coordination automatically. Both workflows share the same concurrency group; the scheduled sync also checks the portal's active audit records. Portal writes happen only after live Discord changes are verified. Worker requests are restricted to the configured server and approved role operations, and each requestor is independently checked against active President/Dev records.
+
+`Discord_Control_Transport` stores request metadata and compressed responses; `Discord_Control_Worker` stores worker heartbeats; `Discord_Sync_State` coordinates the scheduled sync. These tabs stay inside the existing private spreadsheet. `Discord_Control_Audit` holds durable per-person results. Unclaimed requests expire after timeouts; a request already processing may finish, so uncertain outcomes require a fresh review.
+
+For permissions, the bot needs Manage Roles and a role above the roles it changes. Administrator is not required. Enable Server Members Intent for roster previews. Missing access, missing permissions, host blocking, and GitHub startup errors now have separate diagnostics.
+
+References: [Discord status codes](https://docs.discord.com/developers/topics/opcodes-and-status-codes), [Apps Script support discussion](https://github.com/discord/discord-api-docs/issues/7146).
+
 ## Committee mapping
 
 | Discord role | Members sheet value |

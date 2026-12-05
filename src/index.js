@@ -2,6 +2,8 @@ require('dotenv').config();
 
 const fs = require('node:fs');
 const path = require('node:path');
+const { randomUUID } = require('node:crypto');
+const { SYNC_STATE_SHEET, SYNC_STATE_HEADERS, acquireSyncLease } = require('./sync-coordination');
 const { Client, GatewayIntentBits, Events } = require('discord.js');
 const { google } = require('googleapis');
 
@@ -239,8 +241,14 @@ function columnLetter(number) {
 
 async function syncMember(member) {
   const sheets = createSheetsClient();
-  return updateMemberRow(sheets, await ensureHeaders(sheets, MEMBER_HEADERS), member);
+  const lease = await beginPortalSafeSync(sheets);
+  if (!lease) return { skipped: true };
+  try {
+    const loaded = await ensureHeaders(sheets, MEMBER_HEADERS);
+    return await updateMemberRow(sheets, loaded, member);
+  } finally { await endPortalSafeSync(sheets, lease); }
 }
+
 
 function buildPortalRecords(loaded, sheetName) {
   const uidIndex = getHeaderIndex(loaded.headers, 'UID');
@@ -342,8 +350,39 @@ async function writeMatchReviewSheet(sheets, rows) {
 }
 
 async function syncAll(guild) {
-  await guild.members.fetch();
   const sheets = createSheetsClient();
+  const lease = await beginPortalSafeSync(sheets);
+  if (!lease) { console.log('Skipping sync: portal controls or another sync are running. The next scheduled run will retry.'); return; }
+  try { await syncAllWithLease(guild, sheets); }
+  finally { await endPortalSafeSync(sheets, lease); }
+}
+
+async function beginPortalSafeSync(sheets) {
+  const runId = randomUUID();
+  const writeState = values => sheets.spreadsheets.values.update({
+    spreadsheetId: config.spreadsheetId, range: `'${SYNC_STATE_SHEET}'!A2:D2`,
+    valueInputOption: 'RAW', requestBody: { values: [values] }
+  });
+  const acquired = await acquireSyncLease({
+    runId,
+    readAudit: () => loadOptionalSheet(sheets, 'Discord_Control_Audit'),
+    readState: () => ensureSheetTab(sheets, SYNC_STATE_SHEET, SYNC_STATE_HEADERS),
+    writeState
+  });
+  return acquired ? runId : null;
+}
+
+async function endPortalSafeSync(sheets, runId) {
+  const state = await loadMembersSheet(sheets, SYNC_STATE_SHEET);
+  if (state.values[1]?.[0] !== runId) return;
+  await sheets.spreadsheets.values.update({
+    spreadsheetId: config.spreadsheetId, range: `'${SYNC_STATE_SHEET}'!B2:D2`,
+    valueInputOption: 'RAW', requestBody: { values: [['Idle', state.values[1][2] || '', '']] }
+  });
+}
+
+async function syncAllWithLease(guild, sheets) {
+  await guild.members.fetch();
   const activeName = config.membersSheetName;
   const active = await ensureHeaders(sheets, MEMBER_HEADERS, activeName);
   const archivedName = 'Archived_Members';
@@ -478,13 +517,18 @@ async function main() {
       process.exitCode = 1;
     }
   });
-  client.on(Events.GuildMemberUpdate, async (_oldMember, newMember) => {
-    try {
-      const result = await syncMember(newMember);
-      if (result.updated) console.log(`Updated ${result.userId}: ${result.committee}`);
-    } catch (error) {
-      console.error(`Member sync failed for ${newMember.id}:`, error);
-    }
+  let memberUpdates = Promise.resolve();
+  client.on(Events.GuildMemberUpdate, (_oldMember, newMember) => {
+    // The scheduled run already owns the lease and reconciles the whole guild.
+    if (process.argv.includes('--sync-all')) return;
+    memberUpdates = memberUpdates.then(async () => {
+      try {
+        const result = await syncMember(newMember);
+        if (result.updated) console.log(`Updated ${result.userId}: ${result.committee}`);
+      } catch (error) {
+        console.error(`Member sync failed for ${newMember.id}:`, error);
+      }
+    });
   });
   await client.login(config.token);
 }
