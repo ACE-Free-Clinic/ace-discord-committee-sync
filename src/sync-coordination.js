@@ -19,15 +19,21 @@ function hasActiveSyncLease(loaded, now = Date.now()) {
   return Boolean(row && row[1] === 'Running' && Date.parse(row[3]) > now);
 }
 
-async function acquireSyncLease({ readAudit, readState, writeState, runId, now = Date.now }) {
-  if (hasActivePortalControl(await readAudit(), now()) || hasActiveSyncLease(await readState(), now())) return false;
+function hasUnfinishedQuarterTransition(loaded) {
+  const values=loaded?.values||[];
+  const headers=(values[0]||[]).map(value=>String(value).trim().toLowerCase());
+  return values.slice(1).some(row=>row[headers.indexOf('portal committed')]==='Yes'&&['Pending','Running','Failed'].includes(row[headers.indexOf('state')]));
+}
+
+async function acquireSyncLease({ readAudit, readState, readQuarterRuns, writeState, runId, now = Date.now }) {
+  if (hasActivePortalControl(await readAudit(), now()) || hasActiveSyncLease(await readState(), now()) || (readQuarterRuns&&hasUnfinishedQuarterTransition(await readQuarterRuns()))) return false;
   const startedAt = now();
   await writeState([runId, 'Running', new Date(startedAt).toISOString(), new Date(startedAt + LEASE_MS).toISOString()]);
-  if (hasActivePortalControl(await readAudit(), now())) {
+  if (hasActivePortalControl(await readAudit(), now()) || (readQuarterRuns&&hasUnfinishedQuarterTransition(await readQuarterRuns()))) {
     await writeState([runId, 'Idle', new Date(startedAt).toISOString(), '']);
     return false;
   }
   return true;
 }
 
-module.exports = { SYNC_STATE_SHEET, SYNC_STATE_HEADERS, hasActivePortalControl, hasActiveSyncLease, acquireSyncLease };
+module.exports = { SYNC_STATE_SHEET, SYNC_STATE_HEADERS, hasActivePortalControl, hasActiveSyncLease, hasUnfinishedQuarterTransition, acquireSyncLease };

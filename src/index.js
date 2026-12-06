@@ -350,6 +350,8 @@ async function writeMatchReviewSheet(sheets, rows) {
 }
 
 async function syncAll(guild) {
+  const quarter = await require('./quarter-transition').runQuarterTransitionsFromEnv(process.env, { deadline: Date.now() + 180000 });
+  if (quarter.pending) { console.log('Quarter transition cleanup is unfinished; normal committee sync is paused.'); return; }
   const sheets = createSheetsClient();
   const lease = await beginPortalSafeSync(sheets);
   if (!lease) { console.log('Skipping sync: portal controls or another sync are running. The next scheduled run will retry.'); return; }
@@ -366,6 +368,7 @@ async function beginPortalSafeSync(sheets) {
   const acquired = await acquireSyncLease({
     runId,
     readAudit: () => loadOptionalSheet(sheets, 'Discord_Control_Audit'),
+    readQuarterRuns: () => loadOptionalSheet(sheets, 'Quarter_Transition_Runs'),
     readState: () => ensureSheetTab(sheets, SYNC_STATE_SHEET, SYNC_STATE_HEADERS),
     writeState
   });
@@ -541,3 +544,4 @@ if (require.main === module) {
 }
 
 module.exports = { getPortalStatusRolePlan, normalizeName, shouldSyncStatusRoleForUser, suggestPortalRecord };
+

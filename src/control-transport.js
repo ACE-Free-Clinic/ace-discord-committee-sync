@@ -1,6 +1,7 @@
 const { gzipSync } = require('node:zlib');
 const { google } = require('googleapis');
 const { SYNC_STATE_SHEET, SYNC_STATE_HEADERS } = require('./sync-coordination');
+const { fetchQuarterDiscordSnapshot, createQuarterDiscordClient, runQuarterTransitionsFromEnv } = require('./quarter-transition');
 
 const QUEUE_SHEET = 'Discord_Control_Transport';
 const WORKER_SHEET = 'Discord_Control_Worker';
@@ -23,9 +24,10 @@ function validateControlRequest(row, guildId, now = Date.now()) {
     || new RegExp(`^${base}/members/${memberId}$`).test(path)
     || new RegExp(`^${base}/members\\?limit=1000&after=(?:0|${memberId})$`).test(path);
   const roleChange = new RegExp(`^${base}/members/${memberId}/roles/${memberId}$`).test(path);
-  if (!(method === 'get' && read) && !(['put', 'delete'].includes(method) && roleChange)) throw new Error('This Discord operation is not allowed by the portal worker.');
+  const quarterPreview = method === 'quarter_preview' && path === '/quarter-transition';
+  if (!(method === 'get' && read) && !(['put', 'delete'].includes(method) && roleChange) && !quarterPreview) throw new Error('This Discord operation is not allowed by the portal worker.');
   if (reason.length > 400) throw new Error('Invalid audit reason.');
-  return { id, uid, method, path, reason };
+  return { id, uid, method, path, reason, guildId };
 }
 
 function encodeControlResult(status, bodyText) {
@@ -46,6 +48,12 @@ function assertRequestorIsAdmin(values, uid) {
 }
 
 async function performDiscordRequest(request, token, fetchImpl = fetch) {
+  if(request.method==='quarter_preview'){
+    const guildId=request.guildId || request.requestedGuild;
+    if(!guildId)throw new Error('Quarter preview server is missing.');
+    const snapshot=await fetchQuarterDiscordSnapshot({guildId,discord:createQuarterDiscordClient(token,fetchImpl)});
+    return encodeControlResult(200,JSON.stringify(snapshot));
+  }
   const headers = { Authorization: `Bot ${token}`, 'User-Agent': 'DiscordBot (https://github.com/ACE-Free-Clinic/ace-discord-committee-sync, 1.0)' };
   if (request.reason) headers['X-Audit-Log-Reason'] = encodeURIComponent(request.reason);
   for (let attempt = 0; ; attempt++) {
@@ -107,7 +115,7 @@ async function runControlTransport(env = process.env) {
           if (current[0] !== checked.id || current[7] !== 'Pending') continue;
           validateControlRequest(current, env.DISCORD_GUILD_ID);
           await write(`'${QUEUE_SHEET}'!H${rowNumber}`, [['Processing']]);
-          const result = await performDiscordRequest(checked, env.DISCORD_BOT_TOKEN);
+          const result = await performDiscordRequest({...checked,guildId:env.DISCORD_GUILD_ID}, env.DISCORD_BOT_TOKEN);
           // H:BV includes all result slots. Writing every slot prevents stale trailing data.
           await write(`'${QUEUE_SHEET}'!H${rowNumber}:BV${rowNumber}`, [result]);
           processed++;
@@ -118,6 +126,9 @@ async function runControlTransport(env = process.env) {
         }
         await heartbeat('Running'); lastHeartbeat = Date.now();
       }
+      const quarter = await runQuarterTransitionsFromEnv(env,{deadline:started+205000,heartbeat});
+      if(quarter.processed)lastRequest=Date.now();
+      if(Date.now()-started>=205000)break;
       await new Promise(resolve => setTimeout(resolve, 2500));
     }
   } finally { await heartbeat('Idle'); }

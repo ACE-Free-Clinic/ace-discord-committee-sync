@@ -101,3 +101,11 @@ To change the interval, edit the workflow cron expression and commit. Examples: 
 ## Local testing
 
 Copy `.env.example` to `.env`, configure it privately, run `npm install`, then `npm test` for policy tests or `npm run sync-all` for a live sync. `npm start` is the persistent local listener and is not needed for cloud production.
+
+
+## Quarterly transition cleanup
+
+The portal stages a reviewed quarter plan in `Quarter_Transition_Runs` and `Quarter_Transition_Discord`. The worker processes only runs whose portal writes have been committed, and rechecks that the requesting UID remains a President or Dev in Members. Each account is revalidated against the confirmed roles before changes and checked again afterward. Completed accounts are not replayed. A partial failure keeps normal committee sync paused until an administrator reviews the updated retry preview in the portal. Both the control workflow and scheduled sync can resume pending work.
+
+The shared quarter role policy preserves board committee roles, removes the New member role for human accounts, and applies the existing inactive/status flag and alumni policies to linked accounts. The portal advances its active quarter only after all staged Discord accounts are complete. No quarter plan runs merely because this code is deployed.
+
